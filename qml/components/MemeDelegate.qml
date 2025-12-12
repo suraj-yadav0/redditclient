@@ -17,6 +17,7 @@
 import Lomiri.Components 1.3
 import QtQuick 2.12
 import Ubuntu.Components 1.3
+import QtMultimedia 5.12
 
 Item {
     id: memeDelegate
@@ -29,6 +30,8 @@ Item {
     property bool darkMode: false
     property string memeTitle: model.title || "Untitled"
     property string memeImage: model.image || ""
+    property var memeImages: model.images || []
+    property string memeVideo: model.video || ""
     property string postType: model.postType || "image"
     property string selftext: model.selftext || ""
     property int memeUpvotes: model.upvotes || 0
@@ -317,23 +320,29 @@ Item {
                 }
             }
 
-            // Image container - Adaptive sizing
+            // Image/Gallery/Video container - Adaptive sizing
             Item {
                 id: imageContainer
                 width: parent.width
                 height: {
-                    if (memeDelegate.postType !== "image" || memeDelegate.memeImage === "") {
-                        return 0;
+                    if (memeDelegate.postType === "image" && memeDelegate.memeImage !== "") {
+                        if (memeImageLoader.status === Image.Ready) {
+                            var aspectRatio = memeImageLoader.sourceSize.width / Math.max(memeImageLoader.sourceSize.height, 1);
+                            var calculatedHeight = (width / Math.max(aspectRatio, 0.3));
+                            // Clamp: min 15gu for very wide images, max 60gu for very tall images
+                            return Math.max(units.gu(15), Math.min(calculatedHeight, units.gu(60)));
+                        }
+                        return units.gu(25); // Default placeholder height
+                    } else if (memeDelegate.postType === "gallery" && memeDelegate.memeImages.length > 0) {
+                        return units.gu(40); // Fixed height for gallery
+                    } else if (memeDelegate.postType === "video" && memeDelegate.memeVideo !== "") {
+                        return units.gu(35); // Fixed height for video preview
                     }
-                    if (memeImageLoader.status === Image.Ready) {
-                        var aspectRatio = memeImageLoader.sourceSize.width / Math.max(memeImageLoader.sourceSize.height, 1);
-                        var calculatedHeight = (width / Math.max(aspectRatio, 0.3));
-                        // Clamp: min 15gu for very wide images, max 60gu for very tall images
-                        return Math.max(units.gu(15), Math.min(calculatedHeight, units.gu(60)));
-                    }
-                    return units.gu(25); // Default placeholder height
+                    return 0;
                 }
-                visible: memeDelegate.postType === "image" && memeDelegate.memeImage !== ""
+                visible: (memeDelegate.postType === "image" && memeDelegate.memeImage !== "") || 
+                         (memeDelegate.postType === "gallery" && memeDelegate.memeImages.length > 0) ||
+                         (memeDelegate.postType === "video" && memeDelegate.memeVideo !== "")
                 clip: true
 
                 Rectangle {
@@ -341,16 +350,17 @@ Item {
                     color: memeDelegate.darkMode ? "#0D0D0D" : "#F8F9FA"
                 }
 
+                // Single Image View
                 Image {
                     id: memeImageLoader
                     anchors.centerIn: parent
                     width: parent.width
                     height: parent.height
-                    source: memeDelegate.memeImage
+                    source: memeDelegate.postType === "image" ? memeDelegate.memeImage : ""
                     fillMode: Image.PreserveAspectFit
                     asynchronous: true
                     cache: true
-                    visible: status === Image.Ready
+                    visible: memeDelegate.postType === "image" && status === Image.Ready
 
                     MouseArea {
                         anchors.fill: parent
@@ -360,11 +370,174 @@ Item {
                     }
                 }
 
-                // Loading indicator with shimmer effect
+                // Gallery View
+                ListView {
+                    id: galleryView
+                    anchors.fill: parent
+                    orientation: ListView.Horizontal
+                    snapMode: ListView.SnapOneItem
+                    highlightRangeMode: ListView.StrictlyEnforceRange
+                    visible: memeDelegate.postType === "gallery"
+                    model: memeDelegate.memeImages
+                    
+                    delegate: Item {
+                        width: galleryView.width
+                        height: galleryView.height
+                        
+                        Image {
+                            id: galleryImage
+                            anchors.fill: parent
+                            source: modelData
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                            cache: true
+                            
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    memeDelegate.imageClicked(modelData);
+                                }
+                            }
+                        }
+                        
+                        // Loading indicator for gallery item
+                        RedditLoadingAnimation {
+                            anchors.centerIn: parent
+                            running: galleryImage.status === Image.Loading
+                            width: units.gu(6)
+                            height: units.gu(6)
+                            accentColor: "#FF4500"
+                            darkMode: memeDelegate.darkMode
+                            visible: galleryImage.status === Image.Loading
+                        }
+                    }
+                }
+                
+                // Gallery Page Indicator
+                Rectangle {
+                    anchors.bottom: parent.bottom
+                    anchors.right: parent.right
+                    anchors.margins: units.gu(1)
+                    width: pageIndicatorLabel.width + units.gu(2)
+                    height: units.gu(3)
+                    radius: units.gu(1.5)
+                    color: "#80000000"
+                    visible: memeDelegate.postType === "gallery"
+                    
+                    Label {
+                        id: pageIndicatorLabel
+                        anchors.centerIn: parent
+                        text: (galleryView.currentIndex + 1) + "/" + (memeDelegate.memeImages ? memeDelegate.memeImages.length : 0)
+                        color: "white"
+                        fontSize: "small"
+                        font.bold: true
+                    }
+                }
+
+                // Video Player
+                Item {
+                    anchors.fill: parent
+                    visible: memeDelegate.postType === "video"
+                    
+                    Video {
+                        id: videoPlayer
+                        anchors.fill: parent
+                        source: memeDelegate.postType === "video" ? memeDelegate.memeVideo : ""
+                        autoLoad: false
+                        autoPlay: false
+                        fillMode: VideoOutput.PreserveAspectFit
+                        muted: true
+                        loops: MediaPlayer.Infinite
+                        
+                        onStatusChanged: {
+                            if (status === MediaPlayer.EndOfMedia) {
+                                play(); // Loop
+                            }
+                        }
+
+                        onErrorChanged: {
+                            if (error !== MediaPlayer.NoError) {
+                                console.error("Video playback error:", errorString);
+                            }
+                        }
+                        
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                if (videoPlayer.playbackState === MediaPlayer.PlayingState) {
+                                    videoPlayer.pause();
+                                } else {
+                                    videoPlayer.play();
+                                }
+                            }
+                        }
+                    }
+                    
+                    // Play button overlay
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: units.gu(6)
+                        height: units.gu(6)
+                        radius: width / 2
+                        color: "#80000000"
+                        visible: videoPlayer.playbackState !== MediaPlayer.PlayingState
+                        
+                        Icon {
+                            anchors.centerIn: parent
+                            name: "media-playback-start"
+                            width: units.gu(3)
+                            height: units.gu(3)
+                            color: "white"
+                        }
+                        
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: videoPlayer.play()
+                        }
+                    }
+                    
+                    // Mute toggle
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.right: parent.right
+                        anchors.margins: units.gu(1)
+                        width: units.gu(4)
+                        height: units.gu(4)
+                        radius: width / 2
+                        color: "#80000000"
+                        visible: videoPlayer.playbackState === MediaPlayer.PlayingState
+                        
+                        Icon {
+                            anchors.centerIn: parent
+                            name: videoPlayer.muted ? "audio-volume-muted" : "audio-volume-high"
+                            width: units.gu(2)
+                            height: units.gu(2)
+                            color: "white"
+                        }
+                        
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: videoPlayer.muted = !videoPlayer.muted
+                        }
+                    }
+
+                    // Error message
+                    Label {
+                        anchors.centerIn: parent
+                        text: "Video Error"
+                        color: "red"
+                        visible: videoPlayer.error !== MediaPlayer.NoError
+                        font.bold: true
+                        style: Text.Outline
+                        styleColor: "black"
+                    }
+                }
+
+                // Loading indicator with shimmer effect (for single image)
                 Rectangle {
                     anchors.fill: parent
                     color: memeDelegate.darkMode ? "#1A1A1A" : "#F0F0F0"
-                    visible: memeImageLoader.status === Image.Loading
+                    visible: memeDelegate.postType === "image" && memeImageLoader.status === Image.Loading
 
                     RedditLoadingAnimation {
                         anchors.centerIn: parent
@@ -388,7 +561,8 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     color: memeDelegate.darkMode ? "#1A1A1A" : "#F5F5F5"
-                    visible: memeImageLoader.status === Image.Error
+                    visible: (memeDelegate.postType === "image" && memeImageLoader.status === Image.Error) ||
+                             (memeDelegate.postType === "video" && videoPlayer.status === MediaPlayer.InvalidMedia)
 
                     Column {
                         anchors.centerIn: parent
@@ -404,7 +578,7 @@ Item {
 
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: "Failed to load image"
+                            text: "Failed to load content"
                             color: memeDelegate.darkMode ? "#818384" : "#787C7E"
                             fontSize: "small"
                         }
@@ -428,8 +602,13 @@ Item {
                             MouseArea {
                                 anchors.fill: parent
                                 onClicked: {
-                                    memeImageLoader.source = "";
-                                    memeImageLoader.source = memeDelegate.memeImage;
+                                    if (memeDelegate.postType === "image") {
+                                        memeImageLoader.source = "";
+                                        memeImageLoader.source = memeDelegate.memeImage;
+                                    } else if (memeDelegate.postType === "video") {
+                                        videoPlayer.source = "";
+                                        videoPlayer.source = memeDelegate.memeVideo;
+                                    }
                                 }
                             }
                         }
